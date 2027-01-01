@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cursor Skeletal Snake — Playable Demo</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: radial-gradient(circle at 50% 45%, #162266 0%, #070a24 75%);
+      color: #eef4ff;
+      font-family: Consolas, monospace;
+      overflow: hidden;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    .hud {
+      position: fixed;
+      top: 14px;
+      left: 18px;
+      pointer-events: none;
+      text-shadow: 0 0 12px rgba(120, 160, 255, 0.7);
+    }
+    .hud .score { font-size: 20px; font-weight: 700; }
+    .hud .tip { font-size: 13px; color: #b8ccf2; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="score" id="hud">Score: 0 | Segments: 58 | Combo: x1</div>
+    <div class="tip">Move cursor to steer • Click or press R to reset</div>
+  </div>
+  <canvas id="c"></canvas>
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    const hud = document.getElementById("hud");
+
+    let w = (canvas.width = window.innerWidth);
+    let h = (canvas.height = window.innerHeight);
+    window.addEventListener("resize", () => {
+      w = canvas.width = window.innerWidth;
+      h = canvas.height = window.innerHeight;
+    });
+
+    const spacing = 8.5;
+    const maxSegments = 140;
+    let spine = [];
+    let limbs = [];
+    let food = { x: w * 0.7, y: h * 0.5 };
+    let mouse = { x: w * 0.6, y: h * 0.5 };
+    let score = 0, combo = 0, lastEat = 0, t = 0;
+
+    function resetGame() {
+      spine = Array.from({ length: 58 }, (_, i) => ({ x: w * 0.5 - i * spacing, y: h * 0.5 }));
+      const indices = [10, 20, 31, 42];
+      limbs = [];
+      for (const idx of indices) {
+        for (const side of [-1, 1]) {
+          const p = spine[idx];
+          limbs.push({ idx, side, foot: { x: p.x + side * 42, y: p.y }, from: { x: p.x + side * 42, y: p.y }, to: { x: p.x + side * 42, y: p.y }, stepT: 1 });
+        }
+      }
+      score = 0; combo = 0; lastEat = 0;
+      spawnFood();
+    }
+
+    function spawnFood() {
+      food = { x: 70 + Math.random() * (w - 140), y: 70 + Math.random() * (h - 140) };
+    }
+
+    function norm(x, y) {
+      const d = Math.hypot(x, y) || 1e-6;
+      return [x / d, y / d];
+    }
+
+    function solveIK(root, target, l1, l2, bendSign) {
+      const dx = target.x - root.x, dy = target.y - root.y;
+      const dist = Math.max(1e-4, Math.min(l1 + l2 - 0.5, Math.hypot(dx, dy)));
+      const base = Math.atan2(dy, dx);
+      const cosA = Math.max(-1, Math.min(1, (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist)));
+      const jAng = base + bendSign * Math.acos(cosA);
+      return {
+        joint: { x: root.x + Math.cos(jAng) * l1, y: root.y + Math.sin(jAng) * l1 },
+        end: { x: root.x + Math.cos(base) * dist, y: root.y + Math.sin(base) * dist }
+      };
+    }
+
+    window.addEventListener("mousemove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
+    window.addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "r") resetGame(); });
+    canvas.addEventListener("click", resetGame);
+
+    resetGame();
+    let prev = performance.now();
+
+    function frame(now) {
+      const dt = Math.min(0.05, (now - prev) / 1000);
+      prev = now;
+      t += dt;
+
+      const head = spine[0];
+      const dxm = mouse.x - head.x, dym = mouse.y - head.y;
+      const dm = Math.hypot(dxm, dym);
+      if (dm > 2) {
+        const speed = Math.min(600, Math.max(140, dm * 4.5));
+        const [ux, uy] = norm(dxm, dym);
+        head.x = Math.max(20, Math.min(w - 20, head.x + ux * speed * dt));
+        head.y = Math.max(20, Math.min(h - 20, head.y + uy * speed * dt));
+      }
+
+      for (let i = 1; i < spine.length; i++) {
+        const p = spine[i - 1], c = spine[i];
+        const [tx, ty] = norm(p.x - c.x, p.y - c.y);
+        const nx = -ty, ny = tx;
+        const wave = Math.sin(t * 7 - i * 0.28) * 1.35;
+        const targetX = p.x - tx * spacing + nx * wave;
+        const targetY = p.y - ty * spacing + ny * wave;
+        c.x += (targetX - c.x) * 0.68;
+        c.y += (targetY - c.y) * 0.68;
+      }
+
+      if (Math.hypot(food.x - head.x, food.y - head.y) < 24) {
+        combo = (t - lastEat < 4) ? combo + 1 : 1;
+        lastEat = t;
+        score += 10 * combo;
+        const tail = spine[spine.length - 1];
+        for (let k = 0; k < 4 && spine.length < maxSegments; k++) spine.push({ x: tail.x, y: tail.y });
+        spawnFood();
+      }
+
+      ctx.clearRect(0, 0, w, h);
+
+      const pulse = 10 + Math.sin(t * 8) * 3;
+      ctx.save();
+      ctx.shadowBlur = 24;
+      ctx.shadowColor = "#66dcff";
+      ctx.fillStyle = "#b8f6ff";
+      ctx.beginPath();
+      ctx.arc(food.x, food.y, pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      const tangents = spine.map((_, i) => {
+        if (i === 0) return norm(spine[0].x - spine[1].x, spine[0].y - spine[1].y);
+        if (i === spine.length - 1) return norm(spine[i - 1].x - spine[i].x, spine[i - 1].y - spine[i].y);
+        return norm(spine[i - 1].x - spine[i + 1].x, spine[i - 1].y - spine[i + 1].y);
+      });
+
+      ctx.save();
+      ctx.strokeStyle = "#e8f2ff";
+      ctx.shadowBlur = 16;
+      ctx.shadowColor = "#7c9eff";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      spine.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      ctx.stroke();
+
+      for (let i = 1; i < spine.length - 1; i++) {
+        const [tx, ty] = tangents[i];
+        const nx = -ty, ny = tx;
+        let ribLen = i < 8 ? 8 + i * 2.5 : (i < 45 ? 34 * Math.sin(Math.PI * (i - 6) / 52) + 6 : Math.max(2, 14 * (1 - (i - 45) / Math.max(1, spine.length - 45))));
+        const p = spine[i];
+        for (const s of [-1, 1]) {
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(p.x + nx * ribLen * s - tx * ribLen * 0.22, p.y + ny * ribLen * s - ty * ribLen * 0.22);
+          ctx.stroke();
+        }
+      }
+
+      const reach = 68;
+      for (const limb of limbs) {
+        const anchor = spine[limb.idx];
+        const [tx, ty] = tangents[limb.idx];
+        const nx = -ty * limb.side, ny = tx * limb.side;
+        const ideal = { x: anchor.x + nx * reach * 0.72 + tx * 14, y: anchor.y + ny * reach * 0.72 + ty * 14 };
+        if (limb.stepT >= 1 && Math.hypot(ideal.x - limb.foot.x, ideal.y - limb.foot.y) > 46) {
+          limb.from = { ...limb.foot }; limb.to = ideal; limb.stepT = 0;
+        }
+        if (limb.stepT < 1) {
+          limb.stepT = Math.min(1, limb.stepT + dt * 6.5);
+          const u = limb.stepT, su = u * u * (3 - 2 * u), lift = Math.sin(u * Math.PI) * 16;
+          limb.foot.x = limb.from.x + (limb.to.x - limb.from.x) * su + nx * lift;
+          limb.foot.y = limb.from.y + (limb.to.y - limb.from.y) * su + ny * lift;
+        }
+        const { joint, end } = solveIK(anchor, limb.foot, reach * 0.56, reach * 0.56, limb.side);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(anchor.x, anchor.y); ctx.lineTo(joint.x, joint.y); ctx.lineTo(end.x, end.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      hud.textContent = `Score: ${score} | Segments: ${spine.length} | Combo: x${Math.max(1, combo)}`;
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
+
